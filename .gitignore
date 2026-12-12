@@ -1,0 +1,14 @@
+# secrets and runtime data: never commit these
+.env
+*.env
+!.env.example
+data/
+received/
+*.pem
+*.key
+config.json
+transfers.jsonl
+
+# build output
+/localsend-pi
+*.test

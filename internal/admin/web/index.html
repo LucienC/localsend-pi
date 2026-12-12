@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LocalSend Pi</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="login" hidden>
+  <h1>LocalSend Pi</h1>
+  <form id="login-form" class="card">
+    <label>Password <input id="password" type="password" autocomplete="current-password" required autofocus></label>
+    <button type="submit">Log in</button>
+    <p id="login-error" class="error" role="alert"></p>
+  </form>
+</main>
+
+<main id="app" hidden>
+  <header>
+    <h1>LocalSend Pi</h1>
+    <button id="logout" class="secondary">Log out</button>
+  </header>
+
+  <section class="card">
+    <h2>Disk</h2>
+    <div class="bar"><div id="bar-fill"></div></div>
+    <p id="disk-text"></p>
+  </section>
+
+  <section class="card">
+    <h2>Received files</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Name</th><th class="num">Size</th><th>Received</th><th></th></tr></thead>
+        <tbody id="files"></tbody>
+      </table>
+    </div>
+    <p id="files-empty" class="muted" hidden>No files yet.</p>
+  </section>
+
+  <section class="card">
+    <h2>Transfers</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Time</th><th>Sender</th><th>File</th><th class="num">Size</th><th>Result</th></tr></thead>
+        <tbody id="transfers"></tbody>
+      </table>
+    </div>
+    <p id="transfers-empty" class="muted" hidden>No transfers yet.</p>
+  </section>
+
+  <section class="card">
+    <h2>Settings</h2>
+    <form id="alias-form">
+      <label>Device name <input id="alias" maxlength="32" required></label>
+      <button type="submit">Save name</button>
+    </form>
+    <form id="pin-form">
+      <label>New PIN (4 to 32 characters) <input id="pin" type="password" minlength="4" maxlength="32" autocomplete="new-password" required></label>
+      <button type="submit">Change PIN</button>
+    </form>
+    <p id="pin-state" class="muted"></p>
+    <p id="settings-msg" role="status"></p>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

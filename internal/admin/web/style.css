@@ -1,0 +1,37 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f5f6f8; --card: #fff; --text: #1b1f24; --muted: #667085;
+  --line: #e4e7ec; --accent: #2563eb; --accent-text: #fff; --danger: #c62828; --ok: #2e7d32;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111418; --card: #1a1f26; --text: #e6e9ee; --muted: #9aa4b2;
+    --line: #2a313b; --accent: #5b8def; --accent-text: #0b1220; --danger: #ef6b6b; --ok: #66bb6a;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+main { max-width: 860px; margin: 0 auto; padding: 16px; }
+header { display: flex; justify-content: space-between; align-items: center; }
+h1 { font-size: 1.4rem; }
+h2 { font-size: 1.05rem; margin: 0 0 12px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+.muted { color: var(--muted); }
+.error { color: var(--danger); min-height: 1.5em; margin: 8px 0 0; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { color: var(--muted); font-weight: 600; font-size: 0.85rem; }
+td.name { white-space: normal; word-break: break-all; }
+.num { text-align: right; }
+input { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); width: 100%; margin-top: 4px; }
+label { display: block; margin-bottom: 10px; }
+form { margin-bottom: 14px; }
+button { font: inherit; padding: 8px 14px; border: 0; border-radius: 6px; background: var(--accent); color: var(--accent-text); cursor: pointer; }
+button.secondary { background: transparent; color: var(--text); border: 1px solid var(--line); }
+button.danger { background: transparent; color: var(--danger); border: 1px solid var(--line); padding: 4px 10px; }
+a.dl { color: var(--accent); margin-right: 10px; }
+.bar { height: 10px; background: var(--line); border-radius: 5px; overflow: hidden; }
+#bar-fill { height: 100%; width: 0; background: var(--accent); }
+.r-ok { color: var(--ok); } .r-rejected, .r-failed { color: var(--danger); }
+#settings-msg { min-height: 1.5em; }
