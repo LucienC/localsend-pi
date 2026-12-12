@@ -1,7 +1,7 @@
 # localsend-pi
 
 A small, receive-only [LocalSend](https://localsend.org) server for a
-Raspberry Pi, a NAS or any Linux box, with a web admin. Open the LocalSend app
+Raspberry Pi (or any ARM64 Linux box), with a web admin. Open the LocalSend app
 on your phone, pick the server, enter the PIN, and the files land in a folder
 on the machine.
 
@@ -13,13 +13,13 @@ It implements the receiving side of the
 - Appears in LocalSend apps on your network (UDP multicast discovery).
 - Accepts files only from senders that enter the right **PIN**, then accepts
   them automatically. Wrong guesses are rate limited per sender and overall.
-- Saves into one folder, never overwrites (`name (1).ext`), strips path parts
-  from file names, enforces a per-file size cap and a free-disk floor.
+- Saves into one folder, strips path parts from file names, enforces a
+  per-file size cap and a free-disk floor.
 - Talks only to private-network addresses.
 - Admin UI over HTTPS with its own login: transfer log, browse, download and
   delete received files, disk usage, device name and PIN.
-- One static binary, one image (`linux/amd64`, `linux/arm64`). Only
-  dependency outside Go's standard library: `golang.org/x/crypto`.
+- One static binary, one `linux/arm64` image. Only dependency outside Go's
+  standard library: `golang.org/x/crypto`.
 
 ## Quick start
 
@@ -30,8 +30,8 @@ mkdir -p data received
 docker compose up -d
 ```
 
-Open **https://127.0.0.1:8080**. Your browser warns about the self-signed
-certificate the first time. Choose the admin password on the first screen.
+Open **https://127.0.0.1:8080** and choose the admin password on the first
+screen.
 
 Then allow port **53317** (TCP and UDP) through the host firewall for your
 local network, and send a file from the LocalSend app.
