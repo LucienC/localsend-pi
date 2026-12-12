@@ -52,8 +52,6 @@ async function loadStatus() {
     `${d.fileCount || 0} received file(s) use ${fmtBytes(d.usedByFiles || 0)}. ` +
     `Limits: ${fmtBytes(s.maxFileBytes)} per file, ${fmtBytes(s.minFreeBytes)} kept free.`;
   $("alias").value = s.alias;
-  $("password-form").hidden = s.passwordManaged;
-  $("password-managed").hidden = !s.passwordManaged;
   $("pin-state").textContent = s.pinSet
     ? "A PIN is set. Senders must enter it."
     : "No PIN is set: the receiver refuses every transfer until you set one.";

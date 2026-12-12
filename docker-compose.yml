@@ -9,7 +9,6 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
-      LOCALSEND_INITIAL_PIN: ${LOCALSEND_INITIAL_PIN:-}
       LOCALSEND_MAX_FILE_BYTES: ${LOCALSEND_MAX_FILE_BYTES:-2147483648} # 2 GB per file
       LOCALSEND_MIN_FREE_BYTES: ${LOCALSEND_MIN_FREE_BYTES:-5368709120} # keep 5 GB free
     volumes:
@@ -35,8 +34,8 @@ services:
     environment:
       LOCALSEND_MAX_FILE_BYTES: ${LOCALSEND_MAX_FILE_BYTES:-2147483648}
       LOCALSEND_MIN_FREE_BYTES: ${LOCALSEND_MIN_FREE_BYTES:-5368709120}
-      # Optional, see the README: ADMIN_PASSWORD_HASH, ADMIN_TLS, ADMIN_TLS_CERT,
-      # ADMIN_TLS_KEY, ADMIN_TRUSTED_PROXY
+      ADMIN_TLS: ${ADMIN_TLS:-on}
+      ADMIN_TRUSTED_PROXY: ${ADMIN_TRUSTED_PROXY:-}
     volumes:
       - ./data:/data
       - ${RECEIVE_DIR:-./received}:/received

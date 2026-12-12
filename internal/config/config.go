@@ -135,11 +135,16 @@ func (s *Store) Update(alias, pin *string) error {
 	return s.save(cur)
 }
 
-// SeedPin stores an initial PIN if none is set yet.
-func (s *Store) SeedPin(pin string) error {
-	if pin == "" || s.Get().PinHash != "" {
+// DefaultPin is the PIN of a fresh install. It is meant to be changed in the
+// admin UI right after the first start.
+const DefaultPin = "0000"
+
+// SeedDefaultPin stores DefaultPin if no PIN has been set yet.
+func (s *Store) SeedDefaultPin() error {
+	if s.Get().PinHash != "" {
 		return nil
 	}
+	pin := DefaultPin
 	return s.Update(nil, &pin)
 }
 

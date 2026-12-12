@@ -43,9 +43,6 @@ const (
 )
 
 type Options struct {
-	// PasswordHash is a bcrypt hash from the environment. When set it wins over
-	// the password chosen in the UI, and the UI cannot change it.
-	PasswordHash string
 	ReceiveDir   string
 	MaxFileBytes int64
 	MinFreeBytes int64
@@ -179,14 +176,6 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 	return u.Host == host
 }
 
-// effectiveHash is the environment hash if set, else the one chosen in the UI.
-func (s *Server) effectiveHash() string {
-	if s.opt.PasswordHash != "" {
-		return s.opt.PasswordHash
-	}
-	return s.opt.Settings.AdminHash()
-}
-
 func (s *Server) newSession() string {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -250,14 +239,14 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	state := "login"
 	switch {
-	case s.effectiveHash() == "":
+	case s.opt.Settings.AdminHash() == "":
 		state = "setup"
 	default:
 		if _, ok := s.validSession(r); ok {
 			state = "ok"
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"state": state, "passwordManaged": s.opt.PasswordHash != ""})
+	writeJSON(w, http.StatusOK, map[string]any{"state": state})
 }
 
 // handleSetup sets the admin password the first time, when none exists yet.
@@ -271,10 +260,6 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
 		errJSON(w, http.StatusBadRequest, "invalid request")
-		return
-	}
-	if s.opt.PasswordHash != "" {
-		errJSON(w, http.StatusConflict, "the password is set by the environment")
 		return
 	}
 	if err := s.opt.Settings.SetAdminPassword(body.Password, true); err != nil {
@@ -295,7 +280,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) checkPassword(pw string) bool {
-	h := s.effectiveHash()
+	h := s.opt.Settings.AdminHash()
 	return h != "" && bcrypt.CompareHashAndPassword([]byte(h), []byte(pw)) == nil
 }
 
@@ -339,10 +324,6 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 // handlePassword changes the admin password after checking the current one.
 func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
-	if s.opt.PasswordHash != "" {
-		errJSON(w, http.StatusConflict, "the password is set by the environment (ADMIN_PASSWORD_HASH)")
-		return
-	}
 	var body struct {
 		Current string `json:"current"`
 		New     string `json:"new"`
@@ -390,12 +371,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	set := s.opt.Settings.Get()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"alias":           set.Alias,
-		"pinSet":          set.PinHash != "",
-		"passwordManaged": s.opt.PasswordHash != "",
-		"disk":            disk,
-		"maxFileBytes":    s.opt.MaxFileBytes,
-		"minFreeBytes":    s.opt.MinFreeBytes,
+		"alias":        set.Alias,
+		"pinSet":       set.PinHash != "",
+		"disk":         disk,
+		"maxFileBytes": s.opt.MaxFileBytes,
+		"minFreeBytes": s.opt.MinFreeBytes,
 	})
 }
 

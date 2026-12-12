@@ -2,12 +2,10 @@
 //
 //	localsend-pi receiver          accept files from LocalSend apps on the LAN
 //	localsend-pi admin             serve the management UI (HTTPS by default)
-//	localsend-pi hash-password     print a bcrypt hash of a password read from stdin
 //	localsend-pi healthcheck <receiver|admin>
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/tls"
 	"fmt"
@@ -21,8 +19,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"golang.org/x/crypto/bcrypt"
 
 	"github.com/LucienC/localsend-pi/internal/admin"
 	"github.com/LucienC/localsend-pi/internal/config"
@@ -43,8 +39,6 @@ func main() {
 		err = runReceiver()
 	case "admin":
 		err = runAdmin()
-	case "hash-password":
-		err = hashPassword()
 	case "healthcheck":
 		err = healthcheck(os.Args[2:])
 	default:
@@ -57,7 +51,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: localsend-pi receiver | admin | hash-password | healthcheck <receiver|admin>")
+	fmt.Fprintln(os.Stderr, "usage: localsend-pi receiver | admin | healthcheck <receiver|admin>")
 	os.Exit(2)
 }
 
@@ -117,8 +111,8 @@ func runReceiver() error {
 	if err != nil {
 		return err
 	}
-	if err := c.settings.SeedPin(os.Getenv("LOCALSEND_INITIAL_PIN")); err != nil {
-		return fmt.Errorf("seed PIN: %w", err)
+	if err := c.settings.SeedDefaultPin(); err != nil {
+		return fmt.Errorf("set default PIN: %w", err)
 	}
 	cert, fp, err := tlsutil.LoadOrCreate(filepath.Join(c.dataDir, "cert.pem"), filepath.Join(c.dataDir, "key.pem"))
 	if err != nil {
@@ -160,19 +154,11 @@ func runAdmin() error {
 	if err != nil {
 		return err
 	}
-	// Optional: a bcrypt hash that wins over the password chosen in the UI.
-	hash := strings.TrimSpace(os.Getenv("ADMIN_PASSWORD_HASH"))
-	if hash != "" {
-		if _, err := bcrypt.Cost([]byte(hash)); err != nil {
-			return fmt.Errorf("ADMIN_PASSWORD_HASH is not a valid bcrypt hash (quote it in .env: single quotes keep the $ signs)")
-		}
-	}
 	proxies, err := parseProxies(os.Getenv("ADMIN_TRUSTED_PROXY"))
 	if err != nil {
 		return err
 	}
 	srv := admin.New(admin.Options{
-		PasswordHash:   hash,
 		ReceiveDir:     c.receiveDir,
 		MaxFileBytes:   c.maxFile,
 		MinFreeBytes:   c.minFree,
@@ -206,7 +192,7 @@ func runAdmin() error {
 		defer cancel()
 		_ = httpSrv.Shutdown(shutdown)
 	}()
-	needSetup := hash == "" && c.settings.AdminHash() == ""
+	needSetup := c.settings.AdminHash() == ""
 	slog.Info("admin starting", "addr", addr, "tls", useTLS, "needsFirstRunSetup", needSetup)
 	if useTLS {
 		err = httpSrv.ListenAndServeTLS("", "")
@@ -252,24 +238,6 @@ func parseProxies(v string) ([]*net.IPNet, error) {
 		out = append(out, n)
 	}
 	return out, nil
-}
-
-func hashPassword() error {
-	fmt.Fprint(os.Stderr, "Password (will be visible): ")
-	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil && line == "" {
-		return fmt.Errorf("read password: %w", err)
-	}
-	pw := strings.TrimRight(line, "\r\n")
-	if len(pw) < 12 {
-		return fmt.Errorf("use at least 12 characters")
-	}
-	h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
-	if err != nil {
-		return err
-	}
-	fmt.Println(string(h))
-	return nil
 }
 
 func healthcheck(args []string) error {

@@ -12,8 +12,6 @@ import (
 	"strconv"
 	"testing"
 
-	"golang.org/x/crypto/bcrypt"
-
 	"github.com/LucienC/localsend-pi/internal/config"
 	"github.com/LucienC/localsend-pi/internal/txlog"
 )
@@ -33,8 +31,8 @@ func newFixture(t *testing.T) *fixture {
 	data, recv := t.TempDir(), t.TempDir()
 	set, _ := config.Open(filepath.Join(data, "config.json"))
 	lg, _ := txlog.Open(filepath.Join(data, "t.jsonl"), 100)
-	hash, _ := bcrypt.GenerateFromPassword([]byte("correct horse battery"), bcrypt.MinCost)
-	s := New(Options{PasswordHash: string(hash), ReceiveDir: recv, MaxFileBytes: 1 << 30, MinFreeBytes: 1 << 20, Settings: set, Log: lg})
+	set.SetAdminPassword("correct horse battery", false)
+	s := New(Options{ReceiveDir: recv, MaxFileBytes: 1 << 30, MinFreeBytes: 1 << 20, Settings: set, Log: lg})
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
 	jar, _ := cookiejar.New(nil)
@@ -162,7 +160,7 @@ func TestCrossOriginWritesAreRefused(t *testing.T) {
 
 // ---- first-run setup, password change, proxies ----
 
-func newUIFixture(t *testing.T, envHash string, proxies ...string) *fixture {
+func newUIFixture(t *testing.T, proxies ...string) *fixture {
 	t.Helper()
 	data, recv := t.TempDir(), t.TempDir()
 	set, _ := config.Open(filepath.Join(data, "config.json"))
@@ -172,7 +170,7 @@ func newUIFixture(t *testing.T, envHash string, proxies ...string) *fixture {
 		_, n, _ := net.ParseCIDR(p)
 		nets = append(nets, n)
 	}
-	s := New(Options{PasswordHash: envHash, ReceiveDir: recv, MaxFileBytes: 1 << 30, MinFreeBytes: 1 << 20, Settings: set, Log: lg, TrustedProxies: nets})
+	s := New(Options{ReceiveDir: recv, MaxFileBytes: 1 << 30, MinFreeBytes: 1 << 20, Settings: set, Log: lg, TrustedProxies: nets})
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
 	jar, _ := cookiejar.New(nil)
@@ -192,7 +190,7 @@ func (f *fixture) state() string {
 }
 
 func TestFirstRunSetupThenLogin(t *testing.T) {
-	f := newUIFixture(t, "")
+	f := newUIFixture(t)
 	if f.state() != "setup" {
 		t.Fatalf("state %q, want setup", f.state())
 	}
@@ -225,25 +223,8 @@ func newUIFixtureSharing(t *testing.T, f *fixture) *fixture {
 	return &fixture{t: t, ts: f.ts, client: &http.Client{Jar: jar}, recv: f.recv, set: f.set}
 }
 
-func TestEnvHashDisablesSetupAndPasswordChange(t *testing.T) {
-	hash, _ := bcrypt.GenerateFromPassword([]byte("env password 123"), bcrypt.MinCost)
-	f := newUIFixture(t, string(hash))
-	if f.state() != "login" {
-		t.Fatalf("state %q, want login", f.state())
-	}
-	if r := f.do("POST", "/api/setup", map[string]string{"password": "a good long password"}, nil); r.StatusCode != 409 {
-		t.Fatalf("setup with env hash: %d, want 409", r.StatusCode)
-	}
-	if r := f.do("POST", "/api/login", map[string]string{"password": "env password 123"}, nil); r.StatusCode != 200 {
-		t.Fatalf("login: %d", r.StatusCode)
-	}
-	if r := f.do("POST", "/api/password", map[string]string{"current": "env password 123", "new": "something else long"}, nil); r.StatusCode != 409 {
-		t.Fatalf("password change with env hash: %d, want 409", r.StatusCode)
-	}
-}
-
 func TestChangePasswordNeedsCurrentPassword(t *testing.T) {
-	f := newUIFixture(t, "")
+	f := newUIFixture(t)
 	f.do("POST", "/api/setup", map[string]string{"password": "first long password"}, nil)
 	if r := f.do("POST", "/api/password", map[string]string{"current": "wrong wrong wrong", "new": "second long password"}, nil); r.StatusCode != 401 {
 		t.Fatalf("wrong current: %d, want 401", r.StatusCode)
@@ -261,7 +242,7 @@ func TestChangePasswordNeedsCurrentPassword(t *testing.T) {
 }
 
 func TestForwardedHeadersAreIgnoredWithoutTrustedProxy(t *testing.T) {
-	f := newUIFixture(t, "")
+	f := newUIFixture(t)
 	f.do("POST", "/api/setup", map[string]string{"password": "first long password"}, nil)
 	g := newUIFixtureSharing(t, f)
 	// An attacker rotating X-Forwarded-For must not dodge the lockout.
@@ -275,7 +256,7 @@ func TestForwardedHeadersAreIgnoredWithoutTrustedProxy(t *testing.T) {
 }
 
 func TestForwardedHeadersAreUsedFromTrustedProxy(t *testing.T) {
-	f := newUIFixture(t, "", "127.0.0.0/8") // the test client connects from loopback
+	f := newUIFixture(t, "127.0.0.0/8") // the test client connects from loopback
 	f.do("POST", "/api/setup", map[string]string{"password": "first long password"}, nil)
 	g := newUIFixtureSharing(t, f)
 	for i := 0; i < loginMaxFail; i++ {
@@ -291,9 +272,9 @@ func TestForwardedHeadersAreUsedFromTrustedProxy(t *testing.T) {
 }
 
 func TestGlobalLoginCap(t *testing.T) {
-	f := newUIFixture(t, "")
+	f := newUIFixture(t)
 	f.do("POST", "/api/setup", map[string]string{"password": "first long password"}, nil)
-	f2 := newUIFixture(t, "", "127.0.0.0/8")
+	f2 := newUIFixture(t, "127.0.0.0/8")
 	f2.do("POST", "/api/setup", map[string]string{"password": "first long password"}, nil)
 	g := newUIFixtureSharing(t, f2)
 	for i := 0; i < globalMax; i++ { // 30 wrong tries from 30 different clients
