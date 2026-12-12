@@ -67,8 +67,9 @@ Running the admin behind your own reverse proxy is supported with the
 
 ## Updating
 
-Set `LOCALSEND_VERSION` in `.env` to the new version, then
-`docker compose pull && docker compose up -d`.
+`docker compose pull && docker compose up -d` fetches the newest release. To
+stay on a specific version, set `LOCALSEND_VERSION` in `.env` (for example
+`0.2.2`).
 
 ## Contributing
 
