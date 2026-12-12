@@ -1,6 +1,6 @@
 services:
   receiver:
-    image: ghcr.io/lucienc/localsend-pi:${LOCALSEND_VERSION:-0.2.0}
+    image: ghcr.io/lucienc/localsend-pi:${LOCALSEND_VERSION:-0.2.1}
     command: ["receiver"]
     restart: unless-stopped
     network_mode: host # LocalSend discovery uses UDP multicast, which needs the host network
@@ -23,7 +23,7 @@ services:
       start_period: 10s
 
   admin:
-    image: ghcr.io/lucienc/localsend-pi:${LOCALSEND_VERSION:-0.2.0}
+    image: ghcr.io/lucienc/localsend-pi:${LOCALSEND_VERSION:-0.2.1}
     command: ["admin"]
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
