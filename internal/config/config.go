@@ -19,8 +19,9 @@ import (
 const DefaultAlias = "Pi"
 
 type Settings struct {
-	Alias   string `json:"alias"`
-	PinHash string `json:"pinHash"`
+	Alias     string `json:"alias"`
+	PinHash   string `json:"pinHash"`
+	AdminHash string `json:"adminHash,omitempty"`
 }
 
 type Store struct {
@@ -153,3 +154,32 @@ func (s *Store) CheckPin(pin string) bool {
 }
 
 func (s *Store) PinSet() bool { return s.Get().PinHash != "" }
+
+var (
+	ErrBadAdminPassword = errors.New("password must be at least 10 characters")
+	ErrAdminPasswordSet = errors.New("an admin password is already set")
+)
+
+// SetAdminPassword stores the admin password. With onlyIfEmpty it fails if a
+// password already exists, which makes first-run setup safe against races.
+func (s *Store) SetAdminPassword(pw string, onlyIfEmpty bool) error {
+	if len(pw) < 10 || len(pw) > 72 { // 72 bytes is bcrypt's limit
+		return ErrBadAdminPassword
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_ = s.reload()
+	if onlyIfEmpty && s.cur.AdminHash != "" {
+		return ErrAdminPasswordSet
+	}
+	cur := s.cur
+	cur.AdminHash = string(h)
+	return s.save(cur)
+}
+
+// AdminHash returns the stored bcrypt hash of the admin password, or "".
+func (s *Store) AdminHash() string { return s.Get().AdminHash }

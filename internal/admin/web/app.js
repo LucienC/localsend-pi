@@ -19,15 +19,19 @@ async function api(path, opts = {}) {
     headers: opts.body ? { "Content-Type": "application/json" } : {},
     ...opts,
   });
-  if (res.status === 401 && path !== "/api/login") { showLogin(); throw new Error("not logged in"); }
+  const noRedirect = ["/api/login", "/api/password", "/api/setup"];
+  if (res.status === 401 && !noRedirect.includes(path)) { showLogin(); throw new Error("not logged in"); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "request failed");
   return data;
 }
 
+function show(which) {
+  for (const id of ["setup", "login", "app"]) $(id).hidden = id !== which;
+}
+
 function showLogin() {
-  $("app").hidden = true;
-  $("login").hidden = false;
+  show("login");
   $("password").value = "";
 }
 
@@ -48,6 +52,8 @@ async function loadStatus() {
     `${d.fileCount || 0} received file(s) use ${fmtBytes(d.usedByFiles || 0)}. ` +
     `Limits: ${fmtBytes(s.maxFileBytes)} per file, ${fmtBytes(s.minFreeBytes)} kept free.`;
   $("alias").value = s.alias;
+  $("password-form").hidden = s.passwordManaged;
+  $("password-managed").hidden = !s.passwordManaged;
   $("pin-state").textContent = s.pinSet
     ? "A PIN is set. Senders must enter it."
     : "No PIN is set: the receiver refuses every transfer until you set one.";
@@ -104,10 +110,46 @@ async function loadTransfers() {
 async function refresh() {
   try {
     await Promise.all([loadStatus(), loadFiles(), loadTransfers()]);
-    $("login").hidden = true;
-    $("app").hidden = false;
+    show("app");
   } catch (e) { /* login screen is shown by api() */ }
 }
+
+async function start() {
+  try {
+    const s = await api("/api/session");
+    if (s.state === "setup") show("setup");
+    else if (s.state === "ok") refresh();
+    else showLogin();
+  } catch (e) { showLogin(); }
+}
+
+$("setup-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  $("setup-error").textContent = "";
+  if ($("setup-password").value !== $("setup-password2").value) {
+    $("setup-error").textContent = "The two passwords differ.";
+    return;
+  }
+  try {
+    await api("/api/setup", { method: "POST", body: JSON.stringify({ password: $("setup-password").value }) });
+    $("setup-password").value = $("setup-password2").value = "";
+    refresh();
+  } catch (e) { $("setup-error").textContent = e.message; }
+});
+
+$("password-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const out = $("settings-msg");
+  try {
+    await api("/api/password", { method: "POST", body: JSON.stringify({ current: $("pw-current").value, new: $("pw-new").value }) });
+    $("pw-current").value = $("pw-new").value = "";
+    out.textContent = "Password changed.";
+    out.className = "r-ok";
+  } catch (e) {
+    out.textContent = e.message;
+    out.className = "error";
+  }
+});
 
 $("login-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
@@ -148,5 +190,5 @@ $("pin-form").addEventListener("submit", (ev) => {
   saveSettings({ pin: $("pin").value }, "PIN changed.");
 });
 
-refresh();
+start();
 setInterval(() => { if (!$("app").hidden) refresh(); }, 15000);

@@ -23,6 +23,7 @@ import (
 	"unicode"
 
 	"github.com/LucienC/localsend-pi/internal/config"
+	"github.com/LucienC/localsend-pi/internal/ratelimit"
 	"github.com/LucienC/localsend-pi/internal/store"
 	"github.com/LucienC/localsend-pi/internal/txlog"
 )
@@ -35,6 +36,8 @@ const (
 	sessionIdle     = 10 * time.Minute
 	pinMaxFails     = 5
 	pinLockout      = 15 * time.Minute
+	pinGlobalMax    = 30
+	pinGlobalWindow = time.Hour
 )
 
 // Options configure a Server.
@@ -91,26 +94,25 @@ type session struct {
 	pending int // files not yet uploaded
 }
 
-type pinState struct {
-	fails       int
-	lockedUntil time.Time
-}
-
 type Server struct {
 	opt         Options
 	fingerprint string
 	log         *slog.Logger
 
-	mu       sync.Mutex
-	sess     *session
-	pinFails map[string]*pinState
+	pins *ratelimit.Limiter
+
+	mu   sync.Mutex
+	sess *session
 }
 
 func New(opt Options, fingerprint string) *Server {
 	if opt.Logger == nil {
 		opt.Logger = slog.Default()
 	}
-	return &Server{opt: opt, fingerprint: fingerprint, log: opt.Logger, pinFails: map[string]*pinState{}}
+	return &Server{
+		opt: opt, fingerprint: fingerprint, log: opt.Logger,
+		pins: &ratelimit.Limiter{MaxPerKey: pinMaxFails, Lockout: pinLockout, MaxGlobal: pinGlobalMax, GlobalWindow: pinGlobalWindow},
+	}
 }
 
 func (s *Server) info() DeviceInfo {
@@ -212,35 +214,6 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.info())
 }
 
-// pinAllowed reports whether ip may try a PIN right now.
-func (s *Server) pinAllowed(ip string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	st := s.pinFails[ip]
-	return st == nil || time.Now().After(st.lockedUntil)
-}
-
-func (s *Server) pinResult(ip string, ok bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if ok {
-		delete(s.pinFails, ip)
-		return
-	}
-	st := s.pinFails[ip]
-	if st == nil {
-		st = &pinState{}
-		s.pinFails[ip] = st
-	}
-	if time.Now().After(st.lockedUntil) && st.fails >= pinMaxFails {
-		st.fails = 0
-	}
-	st.fails++
-	if st.fails >= pinMaxFails {
-		st.lockedUntil = time.Now().Add(pinLockout)
-	}
-}
-
 func cleanLabel(v string, max int) string {
 	v = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
@@ -284,7 +257,7 @@ func (s *Server) handlePrepare(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// PIN first: nothing else is revealed to someone without it.
-	if !s.pinAllowed(ip) {
+	if !s.pins.Allowed(ip) {
 		s.record(txlog.Entry{Sender: sender, IP: ip, Result: "rejected", Detail: "too many wrong PINs"})
 		msg(w, http.StatusTooManyRequests, "too many attempts")
 		return
@@ -299,12 +272,12 @@ func (s *Server) handlePrepare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.opt.Settings.CheckPin(pin) {
-		s.pinResult(ip, false)
+		s.pins.Fail(ip)
 		s.record(txlog.Entry{Sender: sender, IP: ip, Result: "rejected", Detail: "wrong PIN"})
 		msg(w, http.StatusUnauthorized, "invalid PIN")
 		return
 	}
-	s.pinResult(ip, true)
+	s.pins.Success(ip)
 
 	if len(req.Files) == 0 || len(req.Files) > maxFilesPerSess {
 		msg(w, http.StatusBadRequest, "invalid number of files")

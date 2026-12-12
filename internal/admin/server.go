@@ -8,6 +8,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -21,6 +22,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/LucienC/localsend-pi/internal/config"
+	"github.com/LucienC/localsend-pi/internal/ratelimit"
 	"github.com/LucienC/localsend-pi/internal/store"
 	"github.com/LucienC/localsend-pi/internal/txlog"
 )
@@ -28,42 +30,51 @@ import (
 //go:embed web
 var webFS embed.FS
 
+// failDelay slows down password guessing; tests set it to zero.
+var failDelay = 500 * time.Millisecond
+
 const (
 	cookieName   = "lsp_session"
 	sessionTTL   = 12 * time.Hour
 	loginMaxFail = 5
 	loginLockout = 10 * time.Minute
+	globalMax    = 30
+	globalWindow = time.Hour
 )
 
 type Options struct {
-	PasswordHash string // bcrypt hash of the admin password
+	// PasswordHash is a bcrypt hash from the environment. When set it wins over
+	// the password chosen in the UI, and the UI cannot change it.
+	PasswordHash string
 	ReceiveDir   string
 	MaxFileBytes int64
 	MinFreeBytes int64
 	Settings     *config.Store
 	Log          *txlog.Log
 	Logger       *slog.Logger
+	// TrustedProxies are the addresses of reverse proxies whose X-Forwarded-*
+	// headers are believed. Empty means no header is trusted.
+	TrustedProxies []*net.IPNet
 }
 
 type Server struct {
-	opt Options
-	log *slog.Logger
+	opt    Options
+	log    *slog.Logger
+	logins *ratelimit.Limiter
 
 	mu       sync.Mutex
 	sessions map[string]time.Time
-	fails    map[string]*loginState
-}
-
-type loginState struct {
-	n           int
-	lockedUntil time.Time
 }
 
 func New(opt Options) *Server {
 	if opt.Logger == nil {
 		opt.Logger = slog.Default()
 	}
-	return &Server{opt: opt, log: opt.Logger, sessions: map[string]time.Time{}, fails: map[string]*loginState{}}
+	return &Server{
+		opt: opt, log: opt.Logger,
+		sessions: map[string]time.Time{},
+		logins:   &ratelimit.Limiter{MaxPerKey: loginMaxFail, Lockout: loginLockout, MaxGlobal: globalMax, GlobalWindow: globalWindow},
+	}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -71,8 +82,11 @@ func (s *Server) Handler() http.Handler {
 	web, _ := fs.Sub(webFS, "web")
 	mux.Handle("GET /", noStore(http.FileServerFS(web)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
+	mux.HandleFunc("GET /api/session", s.handleSession)
+	mux.HandleFunc("POST /api/setup", s.handleSetup)
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("POST /api/logout", s.auth(s.handleLogout))
+	mux.HandleFunc("POST /api/password", s.auth(s.handlePassword))
 	mux.HandleFunc("GET /api/status", s.auth(s.handleStatus))
 	mux.HandleFunc("GET /api/transfers", s.auth(s.handleTransfers))
 	mux.HandleFunc("GET /api/files", s.auth(s.handleFiles))
@@ -110,12 +124,29 @@ func errJSON(w http.ResponseWriter, status int, m string) {
 	writeJSON(w, status, map[string]string{"error": m})
 }
 
-// clientIP uses the rightmost X-Forwarded-For entry (the one the reverse
-// proxy appended), falling back to the connection address.
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		return strings.TrimSpace(parts[len(parts)-1])
+func (s *Server) fromTrustedProxy(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	for _, n := range s.opt.TrustedProxies {
+		if ip != nil && n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// clientIP is the address of the browser. Forwarded headers are believed only
+// when the request really comes from a configured reverse proxy; then the
+// rightmost X-Forwarded-For entry (the one the proxy appended) is used.
+func (s *Server) clientIP(r *http.Request) string {
+	if s.fromTrustedProxy(r) {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			return strings.TrimSpace(parts[len(parts)-1])
+		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -124,9 +155,13 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
+func (s *Server) secureRequest(r *http.Request) bool {
+	return r.TLS != nil || (s.fromTrustedProxy(r) && r.Header.Get("X-Forwarded-Proto") == "https")
+}
+
 // sameOrigin blocks cross-site requests that change state. SameSite=Strict
 // cookies are the first defence; this checks the Origin header as a second.
-func sameOrigin(r *http.Request) bool {
+func (s *Server) sameOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
 		return true // non-browser client or same-origin GET
@@ -135,11 +170,21 @@ func sameOrigin(r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	host := r.Header.Get("X-Forwarded-Host")
-	if host == "" {
-		host = r.Host
+	host := r.Host
+	if s.fromTrustedProxy(r) {
+		if fh := r.Header.Get("X-Forwarded-Host"); fh != "" {
+			host = fh
+		}
 	}
 	return u.Host == host
+}
+
+// effectiveHash is the environment hash if set, else the one chosen in the UI.
+func (s *Server) effectiveHash() string {
+	if s.opt.PasswordHash != "" {
+		return s.opt.PasswordHash
+	}
+	return s.opt.Settings.AdminHash()
 }
 
 func (s *Server) newSession() string {
@@ -158,6 +203,18 @@ func (s *Server) newSession() string {
 	}
 	s.sessions[tok] = now.Add(sessionTTL)
 	return tok
+}
+
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     cookieName,
+		Value:    s.newSession(),
+		Path:     "/",
+		MaxAge:   int(sessionTTL.Seconds()),
+		HttpOnly: true,
+		Secure:   s.secureRequest(r),
+		SameSite: http.SameSiteStrictMode,
+	})
 }
 
 func (s *Server) validSession(r *http.Request) (string, bool) {
@@ -181,7 +238,7 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			errJSON(w, http.StatusUnauthorized, "not logged in")
 			return
 		}
-		if r.Method != http.MethodGet && !sameOrigin(r) {
+		if r.Method != http.MethodGet && !s.sameOrigin(r) {
 			errJSON(w, http.StatusForbidden, "cross-origin request refused")
 			return
 		}
@@ -189,21 +246,26 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if !sameOrigin(r) {
+// handleSession tells the page which screen to show.
+func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	state := "login"
+	switch {
+	case s.effectiveHash() == "":
+		state = "setup"
+	default:
+		if _, ok := s.validSession(r); ok {
+			state = "ok"
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"state": state, "passwordManaged": s.opt.PasswordHash != ""})
+}
+
+// handleSetup sets the admin password the first time, when none exists yet.
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	if !s.sameOrigin(r) {
 		errJSON(w, http.StatusForbidden, "cross-origin request refused")
 		return
 	}
-	ip := clientIP(r)
-	s.mu.Lock()
-	st := s.fails[ip]
-	if st != nil && time.Now().Before(st.lockedUntil) {
-		s.mu.Unlock()
-		errJSON(w, http.StatusTooManyRequests, "too many attempts, try again later")
-		return
-	}
-	s.mu.Unlock()
-
 	var body struct {
 		Password string `json:"password"`
 	}
@@ -211,36 +273,57 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusBadRequest, "invalid request")
 		return
 	}
-	ok := s.opt.PasswordHash != "" &&
-		bcrypt.CompareHashAndPassword([]byte(s.opt.PasswordHash), []byte(body.Password)) == nil
-	s.mu.Lock()
-	if !ok {
-		if st == nil {
-			st = &loginState{}
-			s.fails[ip] = st
+	if s.opt.PasswordHash != "" {
+		errJSON(w, http.StatusConflict, "the password is set by the environment")
+		return
+	}
+	if err := s.opt.Settings.SetAdminPassword(body.Password, true); err != nil {
+		switch {
+		case errors.Is(err, config.ErrAdminPasswordSet):
+			errJSON(w, http.StatusConflict, "a password is already set")
+		case errors.Is(err, config.ErrBadAdminPassword):
+			errJSON(w, http.StatusBadRequest, err.Error())
+		default:
+			s.log.Error("save admin password", "err", err)
+			errJSON(w, http.StatusInternalServerError, "cannot save the password")
 		}
-		st.n++
-		if st.n >= loginMaxFail {
-			st.n = 0
-			st.lockedUntil = time.Now().Add(loginLockout)
-		}
-		s.mu.Unlock()
-		time.Sleep(500 * time.Millisecond)
+		return
+	}
+	s.log.Info("admin password set through the first-run setup")
+	s.startSession(w, r)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) checkPassword(pw string) bool {
+	h := s.effectiveHash()
+	return h != "" && bcrypt.CompareHashAndPassword([]byte(h), []byte(pw)) == nil
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if !s.sameOrigin(r) {
+		errJSON(w, http.StatusForbidden, "cross-origin request refused")
+		return
+	}
+	ip := s.clientIP(r)
+	if !s.logins.Allowed(ip) {
+		errJSON(w, http.StatusTooManyRequests, "too many attempts, try again later")
+		return
+	}
+	var body struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		errJSON(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	if !s.checkPassword(body.Password) {
+		s.logins.Fail(ip)
+		time.Sleep(failDelay)
 		errJSON(w, http.StatusUnauthorized, "wrong password")
 		return
 	}
-	delete(s.fails, ip)
-	s.mu.Unlock()
-
-	http.SetCookie(w, &http.Cookie{
-		Name:     cookieName,
-		Value:    s.newSession(),
-		Path:     "/",
-		MaxAge:   int(sessionTTL.Seconds()),
-		HttpOnly: true,
-		Secure:   r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
-		SameSite: http.SameSiteStrictMode,
-	})
+	s.logins.Success(ip)
+	s.startSession(w, r)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -254,6 +337,52 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// handlePassword changes the admin password after checking the current one.
+func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
+	if s.opt.PasswordHash != "" {
+		errJSON(w, http.StatusConflict, "the password is set by the environment (ADMIN_PASSWORD_HASH)")
+		return
+	}
+	var body struct {
+		Current string `json:"current"`
+		New     string `json:"new"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		errJSON(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	ip := s.clientIP(r)
+	if !s.logins.Allowed(ip) {
+		errJSON(w, http.StatusTooManyRequests, "too many attempts, try again later")
+		return
+	}
+	if !s.checkPassword(body.Current) {
+		s.logins.Fail(ip)
+		errJSON(w, http.StatusUnauthorized, "current password is wrong")
+		return
+	}
+	s.logins.Success(ip)
+	if err := s.opt.Settings.SetAdminPassword(body.New, false); err != nil {
+		if errors.Is(err, config.ErrBadAdminPassword) {
+			errJSON(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.log.Error("save admin password", "err", err)
+		errJSON(w, http.StatusInternalServerError, "cannot save the password")
+		return
+	}
+	// every other session ends; this one continues
+	cur, _ := s.validSession(r)
+	s.mu.Lock()
+	for k := range s.sessions {
+		if k != cur {
+			delete(s.sessions, k)
+		}
+	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	disk, err := store.Usage(s.opt.ReceiveDir)
 	if err != nil {
@@ -261,11 +390,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	set := s.opt.Settings.Get()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"alias":        set.Alias,
-		"pinSet":       set.PinHash != "",
-		"disk":         disk,
-		"maxFileBytes": s.opt.MaxFileBytes,
-		"minFreeBytes": s.opt.MinFreeBytes,
+		"alias":           set.Alias,
+		"pinSet":          set.PinHash != "",
+		"passwordManaged": s.opt.PasswordHash != "",
+		"disk":            disk,
+		"maxFileBytes":    s.opt.MaxFileBytes,
+		"minFreeBytes":    s.opt.MinFreeBytes,
 	})
 }
 

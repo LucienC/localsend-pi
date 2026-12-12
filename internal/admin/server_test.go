@@ -3,11 +3,13 @@ package admin
 import (
 	"bytes"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"golang.org/x/crypto/bcrypt"
@@ -15,6 +17,8 @@ import (
 	"github.com/LucienC/localsend-pi/internal/config"
 	"github.com/LucienC/localsend-pi/internal/txlog"
 )
+
+func init() { failDelay = 0 }
 
 type fixture struct {
 	t      *testing.T
@@ -155,3 +159,149 @@ func TestCrossOriginWritesAreRefused(t *testing.T) {
 		t.Fatalf("got %d, want 403", r.StatusCode)
 	}
 }
+
+// ---- first-run setup, password change, proxies ----
+
+func newUIFixture(t *testing.T, envHash string, proxies ...string) *fixture {
+	t.Helper()
+	data, recv := t.TempDir(), t.TempDir()
+	set, _ := config.Open(filepath.Join(data, "config.json"))
+	lg, _ := txlog.Open(filepath.Join(data, "t.jsonl"), 100)
+	var nets []*net.IPNet
+	for _, p := range proxies {
+		_, n, _ := net.ParseCIDR(p)
+		nets = append(nets, n)
+	}
+	s := New(Options{PasswordHash: envHash, ReceiveDir: recv, MaxFileBytes: 1 << 30, MinFreeBytes: 1 << 20, Settings: set, Log: lg, TrustedProxies: nets})
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+	jar, _ := cookiejar.New(nil)
+	return &fixture{t: t, ts: ts, client: &http.Client{Jar: jar}, recv: recv, set: set}
+}
+
+func (f *fixture) state() string {
+	f.t.Helper()
+	resp, err := f.client.Get(f.ts.URL + "/api/session")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out struct{ State string }
+	json.NewDecoder(resp.Body).Decode(&out)
+	return out.State
+}
+
+func TestFirstRunSetupThenLogin(t *testing.T) {
+	f := newUIFixture(t, "")
+	if f.state() != "setup" {
+		t.Fatalf("state %q, want setup", f.state())
+	}
+	if r := f.do("POST", "/api/setup", map[string]string{"password": "short"}, nil); r.StatusCode != 400 {
+		t.Fatalf("short password: %d, want 400", r.StatusCode)
+	}
+	if r := f.do("POST", "/api/setup", map[string]string{"password": "a good long password"}, nil); r.StatusCode != 200 {
+		t.Fatalf("setup: %d", r.StatusCode)
+	}
+	if f.state() != "ok" {
+		t.Fatalf("state after setup %q, want ok (logged in)", f.state())
+	}
+	// setup can only happen once
+	if r := f.do("POST", "/api/setup", map[string]string{"password": "another long password"}, nil); r.StatusCode != 409 {
+		t.Fatalf("second setup: %d, want 409", r.StatusCode)
+	}
+	// a fresh browser must log in with the chosen password
+	g := newUIFixtureSharing(t, f)
+	if g.state() != "login" {
+		t.Fatalf("state %q, want login", g.state())
+	}
+	if r := g.do("POST", "/api/login", map[string]string{"password": "a good long password"}, nil); r.StatusCode != 200 {
+		t.Fatalf("login with the setup password: %d", r.StatusCode)
+	}
+}
+
+// newUIFixtureSharing returns a new browser (empty cookie jar) on the same server.
+func newUIFixtureSharing(t *testing.T, f *fixture) *fixture {
+	jar, _ := cookiejar.New(nil)
+	return &fixture{t: t, ts: f.ts, client: &http.Client{Jar: jar}, recv: f.recv, set: f.set}
+}
+
+func TestEnvHashDisablesSetupAndPasswordChange(t *testing.T) {
+	hash, _ := bcrypt.GenerateFromPassword([]byte("env password 123"), bcrypt.MinCost)
+	f := newUIFixture(t, string(hash))
+	if f.state() != "login" {
+		t.Fatalf("state %q, want login", f.state())
+	}
+	if r := f.do("POST", "/api/setup", map[string]string{"password": "a good long password"}, nil); r.StatusCode != 409 {
+		t.Fatalf("setup with env hash: %d, want 409", r.StatusCode)
+	}
+	if r := f.do("POST", "/api/login", map[string]string{"password": "env password 123"}, nil); r.StatusCode != 200 {
+		t.Fatalf("login: %d", r.StatusCode)
+	}
+	if r := f.do("POST", "/api/password", map[string]string{"current": "env password 123", "new": "something else long"}, nil); r.StatusCode != 409 {
+		t.Fatalf("password change with env hash: %d, want 409", r.StatusCode)
+	}
+}
+
+func TestChangePasswordNeedsCurrentPassword(t *testing.T) {
+	f := newUIFixture(t, "")
+	f.do("POST", "/api/setup", map[string]string{"password": "first long password"}, nil)
+	if r := f.do("POST", "/api/password", map[string]string{"current": "wrong wrong wrong", "new": "second long password"}, nil); r.StatusCode != 401 {
+		t.Fatalf("wrong current: %d, want 401", r.StatusCode)
+	}
+	if r := f.do("POST", "/api/password", map[string]string{"current": "first long password", "new": "second long password"}, nil); r.StatusCode != 200 {
+		t.Fatalf("change: %d", r.StatusCode)
+	}
+	g := newUIFixtureSharing(t, f)
+	if r := g.do("POST", "/api/login", map[string]string{"password": "first long password"}, nil); r.StatusCode == 200 {
+		t.Fatal("old password still works")
+	}
+	if r := g.do("POST", "/api/login", map[string]string{"password": "second long password"}, nil); r.StatusCode != 200 {
+		t.Fatalf("new password: %d", r.StatusCode)
+	}
+}
+
+func TestForwardedHeadersAreIgnoredWithoutTrustedProxy(t *testing.T) {
+	f := newUIFixture(t, "")
+	f.do("POST", "/api/setup", map[string]string{"password": "first long password"}, nil)
+	g := newUIFixtureSharing(t, f)
+	// An attacker rotating X-Forwarded-For must not dodge the lockout.
+	for i := 0; i < loginMaxFail; i++ {
+		g.do("POST", "/api/login", map[string]string{"password": "nope"}, map[string]string{"X-Forwarded-For": "10.9.9." + string(rune('1'+i))})
+	}
+	r := g.do("POST", "/api/login", map[string]string{"password": "first long password"}, map[string]string{"X-Forwarded-For": "10.1.1.1"})
+	if r.StatusCode != 429 {
+		t.Fatalf("got %d, want 429: the spoofed header bypassed the lockout", r.StatusCode)
+	}
+}
+
+func TestForwardedHeadersAreUsedFromTrustedProxy(t *testing.T) {
+	f := newUIFixture(t, "", "127.0.0.0/8") // the test client connects from loopback
+	f.do("POST", "/api/setup", map[string]string{"password": "first long password"}, nil)
+	g := newUIFixtureSharing(t, f)
+	for i := 0; i < loginMaxFail; i++ {
+		g.do("POST", "/api/login", map[string]string{"password": "nope"}, map[string]string{"X-Forwarded-For": "10.0.0.5"})
+	}
+	if r := g.do("POST", "/api/login", map[string]string{"password": "first long password"}, map[string]string{"X-Forwarded-For": "10.0.0.5"}); r.StatusCode != 429 {
+		t.Fatalf("locked client: %d, want 429", r.StatusCode)
+	}
+	// a different client behind the same proxy is not locked out
+	if r := g.do("POST", "/api/login", map[string]string{"password": "first long password"}, map[string]string{"X-Forwarded-For": "10.0.0.6"}); r.StatusCode != 200 {
+		t.Fatalf("other client: %d, want 200", r.StatusCode)
+	}
+}
+
+func TestGlobalLoginCap(t *testing.T) {
+	f := newUIFixture(t, "")
+	f.do("POST", "/api/setup", map[string]string{"password": "first long password"}, nil)
+	f2 := newUIFixture(t, "", "127.0.0.0/8")
+	f2.do("POST", "/api/setup", map[string]string{"password": "first long password"}, nil)
+	g := newUIFixtureSharing(t, f2)
+	for i := 0; i < globalMax; i++ { // 30 wrong tries from 30 different clients
+		g.do("POST", "/api/login", map[string]string{"password": "nope"}, map[string]string{"X-Forwarded-For": "10.2.0." + itoa(i)})
+	}
+	if r := g.do("POST", "/api/login", map[string]string{"password": "first long password"}, map[string]string{"X-Forwarded-For": "10.3.0.1"}); r.StatusCode != 429 {
+		t.Fatalf("got %d, want 429 once the global cap is hit", r.StatusCode)
+	}
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }

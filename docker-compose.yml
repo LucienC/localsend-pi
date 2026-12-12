@@ -1,22 +1,20 @@
-# Example stack. Copy to /opt/stacks/localsend/compose.yaml on the Pi, adapt
-# the image owner, the version tag and the reverse-proxy network name.
 services:
   receiver:
-    image: ghcr.io/OWNER/localsend-pi:CHANGE-ME   # explicit version, never latest
+    image: ghcr.io/lucienc/localsend-pi:${LOCALSEND_VERSION:-0.2.0}
     command: ["receiver"]
     restart: unless-stopped
-    network_mode: host            # UDP multicast discovery needs the host network
+    network_mode: host # LocalSend discovery uses UDP multicast, which needs the host network
     user: "${PUID:-1000}:${PGID:-1000}"
     read_only: true
     cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
+    security_opt: ["no-new-privileges:true"]
     environment:
       LOCALSEND_INITIAL_PIN: ${LOCALSEND_INITIAL_PIN:-}
-      LOCALSEND_MAX_FILE_BYTES: ${LOCALSEND_MAX_FILE_BYTES:-2147483648}   # 2 GB per file
-      LOCALSEND_MIN_FREE_BYTES: ${LOCALSEND_MIN_FREE_BYTES:-5368709120}   # keep 5 GB free
+      LOCALSEND_MAX_FILE_BYTES: ${LOCALSEND_MAX_FILE_BYTES:-2147483648} # 2 GB per file
+      LOCALSEND_MIN_FREE_BYTES: ${LOCALSEND_MIN_FREE_BYTES:-5368709120} # keep 5 GB free
     volumes:
       - ./data:/data
-      - ${RECEIVE_DIR}:/received
+      - ${RECEIVE_DIR:-./received}:/received
     healthcheck:
       test: ["CMD", "/localsend-pi", "healthcheck", "receiver"]
       interval: 30s
@@ -25,29 +23,26 @@ services:
       start_period: 10s
 
   admin:
-    image: ghcr.io/OWNER/localsend-pi:CHANGE-ME
+    image: ghcr.io/lucienc/localsend-pi:${LOCALSEND_VERSION:-0.2.0}
     command: ["admin"]
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
     read_only: true
     cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:8080:8080" # https://127.0.0.1:8080, this machine only
     environment:
-      ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH}
       LOCALSEND_MAX_FILE_BYTES: ${LOCALSEND_MAX_FILE_BYTES:-2147483648}
       LOCALSEND_MIN_FREE_BYTES: ${LOCALSEND_MIN_FREE_BYTES:-5368709120}
+      # Optional, see the README: ADMIN_PASSWORD_HASH, ADMIN_TLS, ADMIN_TLS_CERT,
+      # ADMIN_TLS_KEY, ADMIN_TRUSTED_PROXY
     volumes:
       - ./data:/data
-      - ${RECEIVE_DIR}:/received
-    networks: [proxy]             # reverse proxy reaches it as http://localsend-admin:8080
-    container_name: localsend-admin
+      - ${RECEIVE_DIR:-./received}:/received
     healthcheck:
       test: ["CMD", "/localsend-pi", "healthcheck", "admin"]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 5s
-
-networks:
-  proxy:
-    external: true

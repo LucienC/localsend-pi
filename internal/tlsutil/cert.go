@@ -1,4 +1,6 @@
-package receiver
+// Package tlsutil creates and loads the self-signed certificates used by the
+// receiver and, by default, the admin UI.
+package tlsutil
 
 import (
 	"crypto/ecdsa"
@@ -13,17 +15,13 @@ import (
 	"errors"
 	"math/big"
 	"os"
-	"path/filepath"
 	"time"
 )
 
-// LoadOrCreateCert returns the device's TLS certificate, generating a
-// self-signed one on first run and keeping it in dir so the device identity
-// (the certificate's SHA-256 fingerprint) stays stable across restarts.
-func LoadOrCreateCert(dir string) (tls.Certificate, string, error) {
-	certPath := filepath.Join(dir, "cert.pem")
-	keyPath := filepath.Join(dir, "key.pem")
-
+// LoadOrCreate returns the TLS certificate stored at certPath/keyPath,
+// generating a self-signed one on first run. Keeping it on disk keeps the
+// identity (the certificate's SHA-256 fingerprint) stable across restarts.
+func LoadOrCreate(certPath, keyPath string) (tls.Certificate, string, error) {
 	if cert, err := tls.LoadX509KeyPair(certPath, keyPath); err == nil {
 		return cert, fingerprint(cert.Certificate[0]), nil
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -40,7 +38,7 @@ func LoadOrCreateCert(dir string) (tls.Certificate, string, error) {
 	}
 	tpl := &x509.Certificate{
 		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: "LocalSend User"},
+		Subject:      pkix.Name{CommonName: "localsend-pi"},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().AddDate(10, 0, 0),
 		KeyUsage:     x509.KeyUsageDigitalSignature,

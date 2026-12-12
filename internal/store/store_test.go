@@ -83,3 +83,18 @@ func TestListSkipsHiddenAndDirs(t *testing.T) {
 		t.Fatalf("got %+v, %v", files, err)
 	}
 }
+
+func FuzzSanitizeName(f *testing.F) {
+	for _, seed := range []string{"a.txt", "../x", "..\\y", "/etc/passwd", ".hidden", "a\x00b", strings.Repeat("é", 300)} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, in string) {
+		out, err := SanitizeName(in)
+		if err != nil {
+			return
+		}
+		if out == "" || strings.ContainsAny(out, "/\\\x00") || strings.HasPrefix(out, ".") || len(out) > maxNameBytes {
+			t.Fatalf("SanitizeName(%q) = %q is unsafe", in, out)
+		}
+	})
+}

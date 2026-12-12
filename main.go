@@ -1,7 +1,7 @@
 // Command localsend-pi is a receive-only LocalSend server with a small admin UI.
 //
 //	localsend-pi receiver          accept files from LocalSend apps on the LAN
-//	localsend-pi admin             serve the management UI
+//	localsend-pi admin             serve the management UI (HTTPS by default)
 //	localsend-pi hash-password     print a bcrypt hash of a password read from stdin
 //	localsend-pi healthcheck <receiver|admin>
 package main
@@ -12,6 +12,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -26,6 +27,7 @@ import (
 	"github.com/LucienC/localsend-pi/internal/admin"
 	"github.com/LucienC/localsend-pi/internal/config"
 	"github.com/LucienC/localsend-pi/internal/receiver"
+	"github.com/LucienC/localsend-pi/internal/tlsutil"
 	"github.com/LucienC/localsend-pi/internal/txlog"
 )
 
@@ -118,7 +120,7 @@ func runReceiver() error {
 	if err := c.settings.SeedPin(os.Getenv("LOCALSEND_INITIAL_PIN")); err != nil {
 		return fmt.Errorf("seed PIN: %w", err)
 	}
-	cert, fp, err := receiver.LoadOrCreateCert(c.dataDir)
+	cert, fp, err := tlsutil.LoadOrCreate(filepath.Join(c.dataDir, "cert.pem"), filepath.Join(c.dataDir, "key.pem"))
 	if err != nil {
 		return fmt.Errorf("certificate: %w", err)
 	}
@@ -158,20 +160,25 @@ func runAdmin() error {
 	if err != nil {
 		return err
 	}
+	// Optional: a bcrypt hash that wins over the password chosen in the UI.
 	hash := strings.TrimSpace(os.Getenv("ADMIN_PASSWORD_HASH"))
-	if hash == "" {
-		return fmt.Errorf("ADMIN_PASSWORD_HASH is not set (create one with: localsend-pi hash-password)")
+	if hash != "" {
+		if _, err := bcrypt.Cost([]byte(hash)); err != nil {
+			return fmt.Errorf("ADMIN_PASSWORD_HASH is not a valid bcrypt hash (quote it in .env: single quotes keep the $ signs)")
+		}
 	}
-	if _, err := bcrypt.Cost([]byte(hash)); err != nil {
-		return fmt.Errorf("ADMIN_PASSWORD_HASH is not a valid bcrypt hash (quote it in .env: single quotes keep the $ signs)")
+	proxies, err := parseProxies(os.Getenv("ADMIN_TRUSTED_PROXY"))
+	if err != nil {
+		return err
 	}
 	srv := admin.New(admin.Options{
-		PasswordHash: hash,
-		ReceiveDir:   c.receiveDir,
-		MaxFileBytes: c.maxFile,
-		MinFreeBytes: c.minFree,
-		Settings:     c.settings,
-		Log:          c.log,
+		PasswordHash:   hash,
+		ReceiveDir:     c.receiveDir,
+		MaxFileBytes:   c.maxFile,
+		MinFreeBytes:   c.minFree,
+		Settings:       c.settings,
+		Log:            c.log,
+		TrustedProxies: proxies,
 	})
 	addr := env("ADMIN_ADDR", ":8080")
 	httpSrv := &http.Server{
@@ -181,6 +188,16 @@ func runAdmin() error {
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	useTLS := adminTLS()
+	if useTLS {
+		certPath := env("ADMIN_TLS_CERT", filepath.Join(c.dataDir, "admin-cert.pem"))
+		keyPath := env("ADMIN_TLS_KEY", filepath.Join(c.dataDir, "admin-key.pem"))
+		cert, _, err := tlsutil.LoadOrCreate(certPath, keyPath)
+		if err != nil {
+			return fmt.Errorf("admin certificate: %w", err)
+		}
+		httpSrv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
@@ -189,11 +206,52 @@ func runAdmin() error {
 		defer cancel()
 		_ = httpSrv.Shutdown(shutdown)
 	}()
-	slog.Info("admin starting", "addr", addr)
-	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	needSetup := hash == "" && c.settings.AdminHash() == ""
+	slog.Info("admin starting", "addr", addr, "tls", useTLS, "needsFirstRunSetup", needSetup)
+	if useTLS {
+		err = httpSrv.ListenAndServeTLS("", "")
+	} else {
+		err = httpSrv.ListenAndServe()
+	}
+	if err != nil && err != http.ErrServerClosed {
 		return err
 	}
 	return nil
+}
+
+// adminTLS reports whether the admin serves HTTPS itself (the default).
+// ADMIN_TLS=off serves plain HTTP, for use behind a reverse proxy that
+// terminates TLS.
+func adminTLS() bool {
+	switch strings.ToLower(os.Getenv("ADMIN_TLS")) {
+	case "off", "false", "0", "no":
+		return false
+	}
+	return true
+}
+
+// parseProxies reads a comma-separated list of IPs or CIDRs.
+func parseProxies(v string) ([]*net.IPNet, error) {
+	var out []*net.IPNet
+	for _, part := range strings.Split(v, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if !strings.Contains(part, "/") {
+			if ip := net.ParseIP(part); ip != nil && ip.To4() != nil {
+				part += "/32"
+			} else if ip != nil {
+				part += "/128"
+			}
+		}
+		_, n, err := net.ParseCIDR(part)
+		if err != nil {
+			return nil, fmt.Errorf("ADMIN_TRUSTED_PROXY: %q is not an IP or CIDR", part)
+		}
+		out = append(out, n)
+	}
+	return out, nil
 }
 
 func hashPassword() error {
@@ -229,7 +287,11 @@ func healthcheck(args []string) error {
 		url = fmt.Sprintf("https://127.0.0.1:%d/api/localsend/v2/info", port)
 	case "admin":
 		_, port, _ := strings.Cut(env("ADMIN_ADDR", ":8080"), ":")
-		url = "http://127.0.0.1:" + port + "/healthz"
+		scheme := "https"
+		if !adminTLS() {
+			scheme = "http"
+		}
+		url = scheme + "://127.0.0.1:" + port + "/healthz"
 	default:
 		usage()
 	}

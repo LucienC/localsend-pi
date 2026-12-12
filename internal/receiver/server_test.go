@@ -278,3 +278,15 @@ func TestIsLAN(t *testing.T) {
 		}
 	}
 }
+
+func TestGlobalPinCap(t *testing.T) {
+	e := newEnv(t, nil)
+	// spread wrong guesses over many "clients" by filling the limiter directly
+	srv := New(Options{Settings: e.set}, "x")
+	for i := 0; i < pinGlobalMax; i++ {
+		srv.pins.Fail("10.0.0." + string(rune('a'+i%26)) + string(rune('a'+i/26)))
+	}
+	if srv.pins.Allowed("192.168.9.9") {
+		t.Fatal("a new client was allowed after the global cap")
+	}
+}
