@@ -24,14 +24,17 @@ up as a device in the official LocalSend apps.
 
 ## Quick start
 
+You need Docker with Compose on a **64-bit ARM** system, such as a Raspberry Pi 4
+with a 64-bit OS (`uname -m` prints `aarch64`). The published image is `arm64`
+only.
+
 ```bash
 git clone https://github.com/LucienC/localsend-pi && cd localsend-pi
 mkdir -p data received
 docker compose up -d
 ```
 
-Open **https://127.0.0.1:8080** and choose the admin password on the first
-screen. Then, in **Settings**, **change the PIN**: a fresh install uses `0000`.
+password on the first screen. Then, in **Settings**, **change the PIN**: a fresh install uses `0000`.
 
 Allow port **53317** (TCP and UDP) through the host firewall for your local
 network, then send a file from the LocalSend app and enter the PIN.
@@ -42,20 +45,28 @@ yours differs (see `id`), or to use another folder, copy `.env.example` to
 
 ## Configuration
 
-Environment variables, set in `.env` or the compose file:
+Set these in `.env`:
 
-| Variable | Default | Used by | Meaning |
+| Variable | Default | Meaning |
+|---|---|---|
+| `PUID`, `PGID` | `1000` | User and group the containers run as, and so the owner of received files. |
+| `RECEIVE_DIR` | `./received` | Folder on the host where files are saved. |
+| `LOCALSEND_VERSION` | `latest` | Image version. |
+| `LOCALSEND_MAX_FILE_BYTES` | 2 GB | Largest accepted file, in bytes. |
+| `LOCALSEND_MIN_FREE_BYTES` | 5 GB | Refuse transfers that would leave less free disk, in bytes. |
+| `ADMIN_TLS` | `on` | `off` serves the admin over plain HTTP. |
+| `ADMIN_TRUSTED_PROXY` | none | Comma-separated IPs or CIDRs of your reverse proxy, whose `X-Forwarded-*` headers are then trusted. |
+
+The variables below are not read from `.env`. To change one, add it under
+`environment:` in `docker-compose.yml`:
+
+| Variable | Default | Service | Meaning |
 |---|---|---|---|
-| `PUID`, `PGID` | `1000` | both | User and group the containers run as, and so the owner of received files. |
 | `LOCALSEND_PORT` | `53317` | receiver | LocalSend port. |
-| `LOCALSEND_MAX_FILE_BYTES` | 2 GB | both | Largest accepted file. |
-| `LOCALSEND_MIN_FREE_BYTES` | 5 GB | both | Refuse transfers that would leave less free disk. |
-| `LOCALSEND_DATA_DIR` | `/data` | both | Settings, transfer log, certificates. |
-| `LOCALSEND_RECEIVE_DIR` | `/received` | both | Where files are saved. |
-| `ADMIN_ADDR` | `:8080` | admin | Listen address. |
-| `ADMIN_TLS` | `on` | admin | `off` serves plain HTTP. |
-| `ADMIN_TLS_CERT`, `ADMIN_TLS_KEY` | self-signed | admin | Paths to your own certificate and key. |
-| `ADMIN_TRUSTED_PROXY` | none | admin | Comma-separated IPs or CIDRs of your reverse proxy, whose `X-Forwarded-*` headers are then trusted. |
+| `ADMIN_ADDR` | `:8080` | admin | Listen address inside the container; update `ports:` to match. |
+| `ADMIN_TLS_CERT`, `ADMIN_TLS_KEY` | self-signed | admin | Paths inside the container to your own certificate and key, which you also need to mount. |
+| `LOCALSEND_DATA_DIR` | `/data` | both | Settings, transfer log, certificates, inside the container. |
+| `LOCALSEND_RECEIVE_DIR` | `/received` | both | Where files are saved, inside the container. |
 
 ## Reverse proxy
 
@@ -66,7 +77,7 @@ Running the admin behind your own reverse proxy is supported with the
 
 `docker compose pull && docker compose up -d` fetches the newest release. To
 stay on a specific version, set `LOCALSEND_VERSION` in `.env` (for example
-`0.2.2`).
+`0.2.4`).
 
 ## Forgot your password?
 
